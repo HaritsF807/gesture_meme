@@ -1,18 +1,41 @@
+import os
+import urllib.request
 import cv2
 import mediapipe as mp
 import math
 import numpy as np
 from collections import deque, Counter
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 
-mp_face  = mp.solutions.face_mesh
-mp_hands = mp.solutions.hands
+def check_and_download_models():
+    models = {
+        'face_landmarker.task': 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+        'hand_landmarker.task': 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
+    }
+    for name, url in models.items():
+        if not os.path.exists(name):
+            print(f"Mengunduh model {name}...")
+            urllib.request.urlretrieve(url, name)
+            print(f"Model {name} berhasil diunduh.")
 
-face_mesh = mp_face.FaceMesh(
-    max_num_faces=1, refine_landmarks=True,
-    min_detection_confidence=0.7, min_tracking_confidence=0.7)
-hands_det = mp_hands.Hands(
-    max_num_hands=2,
-    min_detection_confidence=0.7, min_tracking_confidence=0.7)
+check_and_download_models()
+
+face_options = vision.FaceLandmarkerOptions(
+    base_options=python.BaseOptions(model_asset_path='face_landmarker.task'),
+    running_mode=vision.RunningMode.IMAGE,
+    output_face_blendshapes=False,
+    output_facial_transformation_matrixes=False,
+    num_faces=1
+)
+face_landmarker = vision.FaceLandmarker.create_from_options(face_options)
+
+hand_options = vision.HandLandmarkerOptions(
+    base_options=python.BaseOptions(model_asset_path='hand_landmarker.task'),
+    running_mode=vision.RunningMode.IMAGE,
+    num_hands=2
+)
+hand_landmarker = vision.HandLandmarker.create_from_options(hand_options)
 
 def d(a, b):
     return math.sqrt((a.x-b.x)**2+(a.y-b.y)**2+(a.z-b.z)**2)
@@ -191,7 +214,7 @@ def draw_hand_minimal(frame, lm, W, H, ded):
 
 
 def hud(frame, img_actual, manos_info, W, H):
-    nombre = img_actual if img_actual else "neutral"
+    nombre = img_actual if img_actual else "netral"
     col    = (80, 220, 80) if img_actual else (160, 160, 160)
     ov     = frame.copy()
     cv2.rectangle(ov, (8, 8), (min(W - 8, 14 + len(nombre) * 14 + 20), 36), (0, 0, 0), -1)
@@ -203,12 +226,22 @@ def hud(frame, img_actual, manos_info, W, H):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (160, 160, 160), 1, cv2.LINE_AA)
 
 
+def open_active_camera():
+    for idx in [0, 1, 2]:
+        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            ret, frame = cap.read()
+            if ret and np.mean(frame) > 5.0:
+                print(f"Kamera aktif terdeteksi pada indeks {idx}")
+                return cap
+            cap.release()
+    print("Tidak ditemukan kamera aktif yang valid, mencoba kamera default (indeks 0)")
+    return cv2.VideoCapture(0, cv2.CAP_DSHOW)
+
 def main():
-    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    cap = open_active_camera()
     if not cap.isOpened():
-        cap = cv2.VideoCapture(1, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        print("Error: no se pudo abrir la camara")
+        print("Kesalahan: Tidak dapat membuka kamera")
         return
 
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,  640)
@@ -220,7 +253,7 @@ def main():
 
     ret, frame0 = cap.read()
     if not ret:
-        print("Error: no se pudo leer frame inicial")
+        print("Kesalahan: Tidak dapat membaca frame awal")
         cap.release()
         return
 
@@ -228,10 +261,10 @@ def main():
     H, W   = frame0.shape[:2]
     fondo  = np.full((H, W, 3), 30, dtype=np.uint8)
 
-    cv2.namedWindow("Tu Camara",      cv2.WINDOW_AUTOSIZE)
-    cv2.namedWindow("Meme Detectado", cv2.WINDOW_AUTOSIZE)
-    cv2.imshow("Tu Camara",      frame0)
-    cv2.imshow("Meme Detectado", fondo)
+    cv2.namedWindow("Kamera Anda",      cv2.WINDOW_AUTOSIZE)
+    cv2.namedWindow("Meme Terdeteksi", cv2.WINDOW_AUTOSIZE)
+    cv2.imshow("Kamera Anda",      frame0)
+    cv2.imshow("Meme Terdeteksi", fondo)
     cv2.waitKey(1)
 
     cal        = Cal()
@@ -247,8 +280,9 @@ def main():
         frame = cv2.flip(frame, 1)
         H, W  = frame.shape[:2]
         rgb   = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        fr    = face_mesh.process(rgb)
-        hr    = hands_det.process(rgb)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        fr    = face_landmarker.detect(mp_image)
+        hr    = hand_landmarker.detect(mp_image)
 
         det        = None
         lm_cara    = None
@@ -261,7 +295,7 @@ def main():
             cv2.rectangle(ov, (0, 0), (W, H), (0, 0, 0), -1)
             cv2.addWeighted(ov, 0.55, frame, 0.45, 0, frame)
             cy  = H // 2
-            cv2.putText(frame, "Mira al frente  cara neutral",
+            cv2.putText(frame, "Lihat ke depan, wajah netral",
                         (W // 2 - 200, cy - 30), cv2.FONT_HERSHEY_SIMPLEX,
                         0.8, (200, 200, 200), 2, cv2.LINE_AA)
             bx1, bx2 = W // 2 - 140, W // 2 + 140
@@ -272,25 +306,27 @@ def main():
             cv2.putText(frame, f"{int(pct * 100)}%",
                         (W // 2 - 18, cy + 48), cv2.FONT_HERSHEY_SIMPLEX,
                         0.65, (160, 160, 160), 1, cv2.LINE_AA)
-            if fr.multi_face_landmarks:
-                cal.feed(fr.multi_face_landmarks[0].landmark)
-            cv2.imshow("Tu Camara",      frame)
-            cv2.imshow("Meme Detectado", fondo)
+            if fr.face_landmarks:
+                cal.feed(fr.face_landmarks[0])
+            cv2.imshow("Kamera Anda",      frame)
+            cv2.imshow("Meme Terdeteksi", fondo)
             if cv2.waitKey(1) & 0xFF == 27:
                 break
             continue
 
-        if fr.multi_face_landmarks:
-            lm_cara = fr.multi_face_landmarks[0].landmark
+        if fr.face_landmarks:
+            lm_cara = fr.face_landmarks[0]
 
-        if hr.multi_hand_landmarks:
-            for i, hl in enumerate(hr.multi_hand_landmarks):
-                lm  = hl.landmark
-                izq = hr.multi_handedness[i].classification[0].label == "Left"
+        if hr.hand_landmarks:
+            for i, hl in enumerate(hr.hand_landmarks):
+                lm  = hl
+                handedness_cat = hr.handedness[i][0]
+                label = getattr(handedness_cat, 'category_name', getattr(handedness_cat, 'label', ''))
+                izq = label == "Left"
                 ded = dedos_estado(lm, izq)
                 draw_hand_minimal(frame, lm, W, H, ded)
                 manos.append((ded, lm))
-                manos_info.append(("I" if izq else "D", ded))
+                manos_info.append(("Kiri" if izq else "Kanan", ded))
 
         if lm_cara and len(manos) == 2 and det_sonic(manos, lm_cara):
             det = "Sonic.jpeg"
@@ -314,25 +350,27 @@ def main():
             img_actual = top
 
         hud(frame, img_actual, manos_info, W, H)
-        cv2.imshow("Tu Camara", frame)
+        cv2.imshow("Kamera Anda", frame)
 
         if img_actual:
             meme = cv2.imread(img_actual)
             if meme is not None and meme.size > 0:
-                cv2.imshow("Meme Detectado", cv2.resize(meme, (W, H)))
+                cv2.imshow("Meme Terdeteksi", cv2.resize(meme, (W, H)))
             else:
                 err = fondo.copy()
-                cv2.putText(err, f"Falta: {img_actual}", (20, H // 2),
+                cv2.putText(err, f"Tidak ditemukan: {img_actual}", (20, H // 2),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (80, 80, 220), 2)
-                cv2.imshow("Meme Detectado", err)
+                cv2.imshow("Meme Terdeteksi", err)
         else:
-            cv2.imshow("Meme Detectado", fondo)
+            cv2.imshow("Meme Terdeteksi", fondo)
 
         if cv2.waitKey(1) & 0xFF == 27:
             break
 
     cap.release()
     cv2.destroyAllWindows()
+    face_landmarker.close()
+    hand_landmarker.close()
 
 
 if __name__ == "__main__":
